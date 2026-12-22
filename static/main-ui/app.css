@@ -327,6 +327,12 @@ pre,
   margin-top: 16px;
   border-bottom: 2px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.dl-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .dl-tab {
