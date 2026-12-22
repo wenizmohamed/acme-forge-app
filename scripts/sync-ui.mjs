@@ -7,8 +7,9 @@ const root = path.resolve(__dirname, '..');
 
 const pairs = [
   ['static/main-ui/index.html', 'index.html'],
-  ['static/main-ui/forge-bridge-adapter.js', 'forge-bridge-adapter.js'],
-  ['static/main-ui/support.js', 'support.js']
+  ['static/main-ui/app.css', 'app.css'],
+  ['static/main-ui/app.js', 'app.js'],
+  ['static/main-ui/forge-bridge-adapter.js', 'forge-bridge-adapter.js']
 ];
 
 for (const [srcRel, dstRel] of pairs) {

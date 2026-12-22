@@ -1,8 +1,7 @@
 /**
- * Model Context Protocol (MCP) JSON-RPC 2.0 handler exposed via Forge Webtrigger.
- * Allows external AI clients & Rovo-compatible MCP hosts to discover and execute
- * ACME Decisions Layer tools (`acme_query_signals`, `acme_approve_decision`,
- * `acme_hold_decision`, `acme_get_audit_log`) with strict JSON Schema validation.
+ * JSON-RPC 2.0 MCP / Webhook handler exposed via Forge Webtrigger
+ * (complements native `rovo:mcp` module `decisions-mcp` declared in manifest.yml).
+ * Validates all `tools/call` arguments strictly against tool JSON Schemas (-32602).
  */
 
 import { MCP_TOOLS, FORGE_APP_ID } from './catalog.js';
@@ -10,23 +9,22 @@ import { MCP_TOOLS, FORGE_APP_ID } from './catalog.js';
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 
 export const MCP_TOOL_ALIASES = {
-  acme_query_signals: 'acme_query_signals',
-  get_active_decisions: 'acme_query_signals',
-  acme_approve_decision: 'acme_approve_decision',
-  approve_decision: 'acme_approve_decision',
-  acme_hold_decision: 'acme_hold_decision',
-  hold_decision: 'acme_hold_decision',
-  acme_get_audit_log: 'acme_get_audit_log',
-  get_audit_log: 'acme_get_audit_log'
+  query_decision_signals: 'query_decision_signals',
+  acme_query_signals: 'query_decision_signals',
+  get_active_decisions: 'query_decision_signals',
+  approve_decision: 'approve_decision',
+  acme_approve_decision: 'approve_decision',
+  hold_decision: 'hold_decision',
+  acme_hold_decision: 'hold_decision',
+  list_decision_audit_log: 'list_decision_audit_log',
+  acme_get_audit_log: 'list_decision_audit_log',
+  get_audit_log: 'list_decision_audit_log'
 };
 
 export function resolveCanonicalToolName(toolName) {
   return MCP_TOOL_ALIASES[String(toolName || '').trim()] || null;
 }
 
-/**
- * Validates MCP `tools/call` arguments against the authoritative tool JSON Schema.
- */
 export function validateMcpToolArguments(toolName, args) {
   const canonicalName = resolveCanonicalToolName(toolName);
   if (!canonicalName) {
@@ -100,7 +98,7 @@ export function buildMcpHttpResponse(statusCode, payload) {
   };
 }
 
-export async function handleMcpRequest(req, handlers) {
+export async function handleMcpRequest(req, handlers, context = {}) {
   let body;
   try {
     body = typeof req?.body === 'string' ? JSON.parse(req.body || '{}') : req?.body || {};
@@ -132,8 +130,8 @@ export async function handleMcpRequest(req, handlers) {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: {
-          name: 'acme-decisions-layer-forge-mcp',
-          version: '2.1.0',
+          name: 'decisions-layer-forge-mcp',
+          version: '5.0.0',
           appId: FORGE_APP_ID
         }
       }
@@ -171,15 +169,15 @@ export async function handleMcpRequest(req, handlers) {
     }
 
     const dispatch = {
-      acme_query_signals: handlers.queryAcmeSignals,
-      acme_approve_decision: handlers.approveDecisionCard,
-      acme_hold_decision: handlers.holdDecisionCard,
-      acme_get_audit_log: handlers.listDecisionAuditLog
+      query_decision_signals: handlers.queryAcmeSignals,
+      approve_decision: handlers.approveDecisionCard,
+      hold_decision: handlers.holdDecisionCard,
+      list_decision_audit_log: handlers.listDecisionAuditLog
     };
 
     const fn = dispatch[validation.canonicalName];
     try {
-      const result = await fn(args);
+      const result = await fn(args, context);
       return buildMcpHttpResponse(200, {
         jsonrpc: '2.0',
         id,

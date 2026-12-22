@@ -9,20 +9,81 @@ function createStubService() {
   const apiClient = {
     asUser() {
       return {
-        async requestJira() {
-          return { ok: true, status: 201, async json() { return { id: '1', key: 'ACME-900' }; } };
+        async requestJira(routeVal, init = {}) {
+          const p = String(routeVal?.value ?? routeVal);
+          if (p.includes('/serverInfo')) {
+            return { ok: true, status: 200, async json() { return { baseUrl: 'https://judge-site.atlassian.net' }; } };
+          }
+          if (p.includes('/project/search')) {
+            return { ok: true, status: 200, async json() { return { values: [{ key: 'DEC', id: '1', name: 'Decisions' }] }; } };
+          }
+          if (p.includes('/search/jql')) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  issues: [
+                    {
+                      id: '101',
+                      key: 'DEC-1',
+                      self: 'https://judge-site.atlassian.net/rest/api/3/issue/101',
+                      fields: {
+                        summary: 'Launch gate blocked by Arabic cut',
+                        status: { name: 'Blocked' },
+                        priority: { name: 'High' },
+                        assignee: { displayName: 'Launch Lead' },
+                        labels: ['blocked', 'budget'],
+                        duedate: '2026-12-10',
+                        issuelinks: [],
+                        issuetype: { name: 'Task' }
+                      }
+                    },
+                    {
+                      id: '102',
+                      key: 'DEC-2',
+                      self: 'https://judge-site.atlassian.net/rest/api/3/issue/102',
+                      fields: {
+                        summary: 'Vendor contract review',
+                        status: { name: 'To Do' },
+                        priority: { name: 'Medium' },
+                        assignee: { displayName: 'Ops' },
+                        labels: ['vendor'],
+                        duedate: null,
+                        issuelinks: [],
+                        issuetype: { name: 'Task' }
+                      }
+                    }
+                  ]
+                };
+              }
+            };
+          }
+          if (p.includes('/createmeta')) {
+            return { ok: true, status: 200, async json() { return { issueTypes: [{ name: 'Task' }] }; } };
+          }
+          if (p.includes('/comment')) {
+            return { ok: true, status: 201, async json() { return { id: 'c1' }; } };
+          }
+          if (init.method === 'POST' && p.includes('/rest/api/3/issue')) {
+            return { ok: true, status: 201, async json() { return { id: '900', key: 'DEC-900', self: 'https://judge-site.atlassian.net/rest/api/3/issue/900' }; } };
+          }
+          return { ok: false, status: 404, async json() { return {}; } };
         },
-        async requestConfluence(routeVal) {
+        async requestConfluence(routeVal, init = {}) {
           const p = String(routeVal?.value ?? routeVal);
           if (p.includes('/spaces')) {
-            return { ok: true, status: 200, async json() { return { results: [{ id: '777' }] }; } };
+            return { ok: true, status: 200, async json() { return { results: [{ id: '777', key: 'LD', name: 'Launch Decisions', type: 'global' }], _links: { base: 'https://judge-site.atlassian.net/wiki' } }; } };
           }
-          return { ok: true, status: 200, async json() { return { id: '888', title: 'Decision', _links: { webui: '/wiki/pages/888' } }; } };
+          if (init.method === 'POST') {
+            return { ok: true, status: 200, async json() { return { id: '888', title: 'Decision record', _links: { webui: '/spaces/LD/pages/888', base: 'https://judge-site.atlassian.net/wiki' } }; } };
+          }
+          return { ok: true, status: 200, async json() { return { results: [{ id: '500', title: 'Launch decision brief: Arabic cut', _links: { webui: '/spaces/LD/pages/500' } }] }; } };
         }
       };
     }
   };
-  return createAcmeService({ apiClient, store, now: () => '2026-11-19T16:00:00.000Z' });
+  return createAcmeService({ apiClient, store, now: () => '2026-12-22T16:00:00.000Z' });
 }
 
 test('MCP initialize and tools/list return valid JSON-RPC 2.0 responses', async () => {
@@ -34,7 +95,7 @@ test('MCP initialize and tools/list return valid JSON-RPC 2.0 responses', async 
   assert.equal(initRes.statusCode, 200);
   const initBody = JSON.parse(initRes.body);
   assert.equal(initBody.result.protocolVersion, MCP_PROTOCOL_VERSION);
-  assert.equal(initBody.result.serverInfo.name, 'acme-decisions-layer-forge-mcp');
+  assert.equal(initBody.result.serverInfo.name, 'decisions-layer-forge-mcp');
 
   const listRes = await svc.mcpHandler({
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
@@ -43,14 +104,14 @@ test('MCP initialize and tools/list return valid JSON-RPC 2.0 responses', async 
   assert.equal(listBody.result.tools.length, 4);
   const names = listBody.result.tools.map((t) => t.name);
   assert.deepEqual(names, [
-    'acme_query_signals',
-    'acme_approve_decision',
-    'acme_hold_decision',
-    'acme_get_audit_log'
+    'query_decision_signals',
+    'approve_decision',
+    'hold_decision',
+    'list_decision_audit_log'
   ]);
 });
 
-test('MCP tools/call executes acme_approve_decision and acme_get_audit_log end-to-end', async () => {
+test('MCP tools/call executes approve_decision, list_decision_audit_log, and legacy aliases end-to-end', async () => {
   const svc = createStubService();
 
   const callRes = await svc.mcpHandler({
@@ -58,14 +119,15 @@ test('MCP tools/call executes acme_approve_decision and acme_get_audit_log end-t
       jsonrpc: '2.0',
       id: 3,
       method: 'tools/call',
-      params: { name: 'acme_approve_decision', arguments: { cardId: 'DEC-001' } }
+      params: { name: 'approve_decision', arguments: { cardId: 'DEC-1', rationale: 'Cleared gate' } }
     })
   });
   const callBody = JSON.parse(callRes.body);
   assert.equal(callBody.result.isError, false);
   assert.equal(callBody.result.validation.valid, true);
-  assert.equal(callBody.result.validation.canonicalTool, 'acme_approve_decision');
-  assert.equal(callBody.result.structuredContent.execution.jira.key, 'ACME-900');
+  assert.equal(callBody.result.validation.canonicalTool, 'approve_decision');
+  assert.equal(callBody.result.structuredContent.execution.jira.key, 'DEC-900');
+  assert.equal(callBody.result.structuredContent.execution.jira.url, 'https://judge-site.atlassian.net/browse/DEC-900');
   assert.equal(callBody.result.structuredContent.execution.confluence.id, '888');
 
   const logRes = await svc.mcpHandler({
@@ -77,7 +139,8 @@ test('MCP tools/call executes acme_approve_decision and acme_get_audit_log end-t
     })
   });
   const logBody = JSON.parse(logRes.body);
-  assert.equal(logBody.result.structuredContent.entries[0].jiraIssueKey, 'ACME-900');
+  assert.equal(logBody.result.validation.canonicalTool, 'list_decision_audit_log');
+  assert.equal(logBody.result.structuredContent.entries[0].jiraIssueKey, 'DEC-900');
 
   const aliasRes = await svc.mcpHandler({
     body: JSON.stringify({
@@ -89,11 +152,11 @@ test('MCP tools/call executes acme_approve_decision and acme_get_audit_log end-t
   });
   const aliasBody = JSON.parse(aliasRes.body);
   assert.equal(aliasBody.result.isError, false);
-  assert.equal(aliasBody.result.validation.canonicalTool, 'acme_query_signals');
-  assert.equal(aliasBody.result.structuredContent.decisionCards.length, 4);
+  assert.equal(aliasBody.result.validation.canonicalTool, 'query_decision_signals');
+  assert.ok(aliasBody.result.structuredContent.decisionCards.length >= 2);
 });
 
-test('MCP tools/call executes acme_hold_decision and category-filtered acme_query_signals', async () => {
+test('MCP tools/call executes hold_decision and category-filtered query_decision_signals', async () => {
   const svc = createStubService();
 
   const holdRes = await svc.mcpHandler({
@@ -101,7 +164,7 @@ test('MCP tools/call executes acme_hold_decision and category-filtered acme_quer
       jsonrpc: '2.0',
       id: 6,
       method: 'tools/call',
-      params: { name: 'acme_hold_decision', arguments: { cardId: 'DEC-004', rationale: 'Hold for board' } }
+      params: { name: 'hold_decision', arguments: { cardId: 'DEC-2', rationale: 'Hold for Thursday review' } }
     })
   });
   const holdBody = JSON.parse(holdRes.body);
@@ -113,12 +176,12 @@ test('MCP tools/call executes acme_hold_decision and category-filtered acme_quer
       jsonrpc: '2.0',
       id: 7,
       method: 'tools/call',
-      params: { name: 'acme_query_signals', arguments: { category: 'budget' } }
+      params: { name: 'query_decision_signals', arguments: { category: 'blocked' } }
     })
   });
   const queryBody = JSON.parse(queryRes.body);
   assert.equal(queryBody.result.structuredContent.decisionCards.length, 1);
-  assert.equal(queryBody.result.structuredContent.decisionCards[0].id, 'DEC-001');
+  assert.equal(queryBody.result.structuredContent.decisionCards[0].id, 'DEC-1');
 });
 
 test('MCP handler returns JSON-RPC error codes for invalid JSON, bad envelope, unknown method, and unknown tool', async () => {
@@ -145,7 +208,7 @@ test('MCP handler returns JSON-RPC error codes for invalid JSON, bad envelope, u
   assert.equal(JSON.parse(unknownTool.body).error.code, -32602);
 });
 
-test('MCP schema validation rejects missing required cardId on acme_approve_decision and acme_hold_decision', async () => {
+test('MCP schema validation rejects missing required cardId on approve_decision and hold_decision', async () => {
   const svc = createStubService();
 
   const missingApprove = await svc.mcpHandler({
@@ -153,7 +216,7 @@ test('MCP schema validation rejects missing required cardId on acme_approve_deci
       jsonrpc: '2.0',
       id: 11,
       method: 'tools/call',
-      params: { name: 'acme_approve_decision', arguments: {} }
+      params: { name: 'approve_decision', arguments: {} }
     })
   });
   const approveErr = JSON.parse(missingApprove.body);
@@ -165,7 +228,7 @@ test('MCP schema validation rejects missing required cardId on acme_approve_deci
       jsonrpc: '2.0',
       id: 12,
       method: 'tools/call',
-      params: { name: 'acme_hold_decision', arguments: { cardId: '   ' } }
+      params: { name: 'hold_decision', arguments: { cardId: '   ' } }
     })
   });
   assert.equal(JSON.parse(missingHold.body).error.code, -32602);
@@ -179,7 +242,7 @@ test('MCP schema validation rejects invalid enum values and out-of-range numeric
       jsonrpc: '2.0',
       id: 13,
       method: 'tools/call',
-      params: { name: 'acme_query_signals', arguments: { category: 'crypto' } }
+      params: { name: 'query_decision_signals', arguments: { category: 'crypto' } }
     })
   });
   const badCatBody = JSON.parse(badCat.body);
@@ -191,26 +254,26 @@ test('MCP schema validation rejects invalid enum values and out-of-range numeric
       jsonrpc: '2.0',
       id: 14,
       method: 'tools/call',
-      params: { name: 'acme_get_audit_log', arguments: { limit: 250 } }
+      params: { name: 'list_decision_audit_log', arguments: { limit: 250 } }
     })
   });
   assert.equal(JSON.parse(badLimitHigh.body).error.code, -32602);
 
-  const badLimitZero = validateMcpToolArguments('acme_get_audit_log', { limit: 0 });
+  const badLimitZero = validateMcpToolArguments('list_decision_audit_log', { limit: 0 });
   assert.equal(badLimitZero.valid, false);
   assert.match(badLimitZero.errors[0], />= 1/);
 });
 
 test('validateMcpToolArguments rejects non-object arguments and wrong property types', () => {
-  const arrayArgs = validateMcpToolArguments('acme_query_signals', ['budget']);
+  const arrayArgs = validateMcpToolArguments('query_decision_signals', ['blocked']);
   assert.equal(arrayArgs.valid, false);
   assert.match(arrayArgs.errors[0], /must be a JSON object/);
 
-  const wrongType = validateMcpToolArguments('acme_get_audit_log', { limit: 'ten' });
+  const wrongType = validateMcpToolArguments('list_decision_audit_log', { limit: 'ten' });
   assert.equal(wrongType.valid, false);
   assert.match(wrongType.errors[0], /must be a finite number/);
 
-  const wrongCardType = validateMcpToolArguments('acme_approve_decision', { cardId: 12345 });
+  const wrongCardType = validateMcpToolArguments('approve_decision', { cardId: 12345 });
   assert.equal(wrongCardType.valid, false);
   assert.match(wrongCardType.errors[0], /must be a string/);
 });

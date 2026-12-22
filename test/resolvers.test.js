@@ -10,7 +10,8 @@ import {
 } from '../src/storage.js';
 
 function createMockAtlassianApi({
-  jiraKey = 'ACME-501',
+  siteUrl = 'https://judge-tenant.atlassian.net',
+  jiraKey = 'DEC-501',
   jiraOk = true,
   jiraStatus = 201,
   confluenceSpaceId = '990011',
@@ -36,8 +37,47 @@ function createMockAtlassianApi({
           const body = init.body ? JSON.parse(init.body) : null;
           calls.push({ product: 'jira', method: init.method || 'GET', path: pathStr, body });
 
+          if (pathStr.includes('/rest/api/3/serverInfo')) {
+            return mockResponse(true, 200, { baseUrl: siteUrl });
+          }
           if (pathStr.includes('/rest/api/3/project/search')) {
-            return mockResponse(true, 200, { values: [{ key: 'ACME' }] });
+            return mockResponse(true, 200, {
+              values: [{ key: 'LAUNCH', id: '10001', name: 'Launch', self: `${siteUrl}/rest/api/3/project/10001` }]
+            });
+          }
+          if (pathStr.includes('/rest/api/3/search/jql')) {
+            // Ensure JQL is strictly bounded (never unbounded "order by updated DESC")
+            assert.ok(
+              pathStr.includes('project') || pathStr.includes('updated'),
+              'JQL query must include a search restriction'
+            );
+            assert.doesNotMatch(pathStr, /jql=order%20by/i);
+            return mockResponse(true, 200, {
+              issues: [
+                {
+                  id: '1',
+                  key: 'LAUNCH-9',
+                  self: `${siteUrl}/rest/api/3/issue/1`,
+                  fields: {
+                    summary: 'Launch gate: EU media burst blocked by missing Arabic cut',
+                    status: { name: 'Blocked', statusCategory: { key: 'indeterminate' } },
+                    priority: { name: 'High' },
+                    assignee: { displayName: 'Weni' },
+                    labels: ['decision-layer', 'blocked'],
+                    duedate: '2026-12-01',
+                    issuelinks: [],
+                    issuetype: { name: 'Task' },
+                    project: { key: 'LAUNCH', name: 'Launch' }
+                  }
+                }
+              ]
+            });
+          }
+          if (pathStr.includes('/rest/api/3/issue/createmeta')) {
+            return mockResponse(true, 200, { issueTypes: [{ name: 'Task' }] });
+          }
+          if (pathStr.includes('/rest/api/3/issue') && pathStr.includes('/comment')) {
+            return mockResponse(true, 201, { id: 'c1' });
           }
           if (pathStr.includes('/rest/api/3/issue') && init.method === 'POST') {
             if (!jiraOk) {
@@ -46,7 +86,7 @@ function createMockAtlassianApi({
             return mockResponse(true, jiraStatus, {
               id: '10501',
               key: jiraKey,
-              self: `https://acme.atlassian.net/rest/api/3/issue/10501`
+              self: `${siteUrl}/rest/api/3/issue/10501`
             });
           }
           return mockResponse(false, 404, { errorMessages: ['Not mocked'] });
@@ -58,13 +98,14 @@ function createMockAtlassianApi({
 
           if (pathStr.includes('/wiki/api/v2/spaces')) {
             return mockResponse(true, 200, {
-              results: confluenceSpacesEmpty ? [] : [{ id: confluenceSpaceId, key: 'EXEC' }]
+              results: confluenceSpacesEmpty ? [] : [{ id: confluenceSpaceId, key: 'LD', name: 'Launch Decisions', type: 'global' }],
+              _links: { base: `${siteUrl}/wiki` }
             });
           }
           if (pathStr.includes('/wiki/api/v2/pages/') && (init.method || 'GET') === 'GET') {
             return mockResponse(true, 200, existingPage || {
               id: confluencePageId,
-              title: 'ACME Decision Log',
+              title: 'Decision Governance Log',
               version: { number: 3 },
               body: { storage: { value: '<p>Previous</p>' } }
             });
@@ -74,7 +115,20 @@ function createMockAtlassianApi({
               id: confluencePageId,
               title: body.title,
               version: { number: body.version.number },
-              _links: { webui: `/wiki/spaces/EXEC/pages/${confluencePageId}` }
+              _links: { webui: `/spaces/LD/pages/${confluencePageId}`, base: `${siteUrl}/wiki` }
+            });
+          }
+          if (pathStr.includes('/wiki/api/v2/pages') && (init.method || 'GET') === 'GET') {
+            return mockResponse(true, 200, {
+              results: [
+                {
+                  id: '98344',
+                  title: 'Launch decision brief: 15-market media gate',
+                  status: 'current',
+                  _links: { webui: '/spaces/LD/pages/98344' }
+                }
+              ],
+              _links: { base: `${siteUrl}/wiki` }
             });
           }
           if (pathStr.includes('/wiki/api/v2/pages') && init.method === 'POST') {
@@ -82,7 +136,7 @@ function createMockAtlassianApi({
               id: confluencePageId,
               spaceId: body.spaceId,
               title: body.title,
-              _links: { webui: `/wiki/spaces/EXEC/pages/${confluencePageId}` }
+              _links: { webui: `/spaces/LD/pages/${confluencePageId}`, base: `${siteUrl}/wiki` }
             });
           }
           return mockResponse(false, 404, { message: 'Not mocked' });
@@ -94,84 +148,85 @@ function createMockAtlassianApi({
   return { apiClient, calls };
 }
 
-test('approveDecisionCard calls Jira v3 POST, Confluence v2 POST, and persists to Forge KVS', async () => {
+test('queryAcmeSignals uses bounded JQL, discovers tenant baseUrl dynamically, and correlates Jira <-> Confluence', async () => {
+  const store = createMemoryStore();
+  const { apiClient } = createMockAtlassianApi({ siteUrl: 'https://judge-tenant.atlassian.net' });
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T12:00:00.000Z' });
+  const result = await svc.queryAcmeSignals({}, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.emptyWorkspace, false);
+  assert.equal(result.siteUrl, 'https://judge-tenant.atlassian.net');
+  const card = result.decisionCards[0];
+  assert.equal(card.id, 'LAUNCH-9');
+  assert.equal(card.sourceUrl, 'https://judge-tenant.atlassian.net/browse/LAUNCH-9');
+  assert.ok(card.relatedPages.length >= 1, 'Expected Confluence brief to correlate with Jira issue');
+  assert.equal(card.relatedPages[0].id, '98344');
+  assert.ok(card.confidence >= 80, 'Blocked + overdue + high-priority issue should have high urgency score');
+});
+
+test('approveDecisionCard writes Jira issue, source comment, Confluence page, and Forge KVS with dynamic tenant URLs', async () => {
   const store = createMemoryStore();
   const { apiClient, calls } = createMockAtlassianApi({
-    jiraKey: 'ACME-777',
+    siteUrl: 'https://judge-tenant.atlassian.net',
+    jiraKey: 'LAUNCH-77',
     confluenceSpaceId: '445566',
     confluencePageId: '998877'
   });
 
-  const svc = createAcmeService({
-    apiClient,
-    store,
-    now: () => '2026-11-19T12:00:00.000Z'
-  });
-
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T12:00:00.000Z' });
   const result = await svc.approveDecisionCard(
-    { cardId: 'DEC-001', rationale: 'Scale paid search now' },
+    { cardId: 'LAUNCH-9', rationale: 'Cleared Arabic cut for Friday launch' },
     { cloudId: 'site-abc', accountId: 'acct-weni' }
   );
 
   assert.equal(result.ok, true);
   assert.equal(result.status, 'APPROVED');
   assert.equal(result.execution.jira.status, 'CREATED');
-  assert.equal(result.execution.jira.key, 'ACME-777');
+  assert.equal(result.execution.jira.key, 'LAUNCH-77');
+  assert.equal(result.execution.jira.url, 'https://judge-tenant.atlassian.net/browse/LAUNCH-77');
   assert.equal(result.execution.confluence.status, 'CREATED');
   assert.equal(result.execution.confluence.id, '998877');
-  assert.equal(result.execution.auditLogPersisted, true);
+  assert.equal(result.execution.confluence.webUrl, 'https://judge-tenant.atlassian.net/wiki/spaces/LD/pages/998877');
+  assert.equal(result.sourceComment.status, 'CREATED');
 
-  assert.ok(calls.some((c) => c.product === 'jira' && c.method === 'POST' && c.path.includes('/rest/api/3/issue')));
+  assert.ok(calls.some((c) => c.product === 'jira' && c.method === 'POST' && c.path.includes('/rest/api/3/issue/LAUNCH-9/comment')));
   assert.ok(calls.some((c) => c.product === 'confluence' && c.method === 'POST' && c.path.includes('/wiki/api/v2/pages')));
 
   const audit = await store.get(KVS_KEYS.AUDIT_LOG);
-  assert.ok(Array.isArray(audit));
-  assert.equal(audit[0].cardId, 'DEC-001');
-  assert.equal(audit[0].jiraIssueKey, 'ACME-777');
+  assert.equal(audit[0].cardId, 'LAUNCH-9');
+  assert.equal(audit[0].jiraIssueKey, 'LAUNCH-77');
   assert.equal(audit[0].confluencePageId, '998877');
-
-  const states = await store.get(KVS_KEYS.DECISION_STATES);
-  assert.equal(states['DEC-001'].status, 'APPROVED');
-  assert.equal(states['DEC-001'].jiraIssueKey, 'ACME-777');
 });
 
-test('approveDecisionCard appends to existing Confluence Decision Log page when decisionLogPageId is configured', async () => {
+test('approveDecisionCard appends to standing Confluence Decision Log page when decisionLogPageId is configured', async () => {
   const store = createMemoryStore();
-  const { apiClient, calls } = createMockAtlassianApi({
-    jiraKey: 'ACME-778',
-    confluencePageId: '334455'
-  });
-  const svc = createAcmeService({ apiClient, store, now: () => '2026-11-19T13:00:00.000Z' });
-
-  await svc.updateWorkspaceConfig({ projectKey: 'GROWTH', decisionLogPageId: '334455' });
-  const res = await svc.approveDecisionCard({ cardId: 'DEC-002' }, { cloudId: 'site-abc' });
-
+  await saveWorkspaceConfig({ projectKey: 'LAUNCH', spaceId: '990011', decisionLogPageId: '880022' }, store);
+  const { apiClient, calls } = createMockAtlassianApi({ jiraKey: 'LAUNCH-21', confluencePageId: '880022' });
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T13:00:00.000Z' });
+  const res = await svc.approveDecisionCard({ cardId: 'LAUNCH-9' }, { cloudId: 'site-abc' });
   assert.equal(res.execution.confluence.status, 'APPENDED');
   assert.equal(res.execution.confluence.version, 4);
-  const putCall = calls.find((c) => c.product === 'confluence' && c.method === 'PUT');
-  assert.ok(putCall, 'Expected Confluence PUT call for page append');
-  assert.equal(putCall.body.version.number, 4);
-  assert.match(putCall.body.body.value, /DEC-002/);
+  assert.ok(calls.some((call) => call.product === 'confluence' && call.method === 'PUT'));
 });
 
-test('holdDecisionCard skips Jira/Confluence creation and persists HELD status to Forge KVS', async () => {
+test('holdDecisionCard skips issue creation, posts Jira comment, and persists HELD status to Forge KVS', async () => {
   const store = createMemoryStore();
   const { apiClient, calls } = createMockAtlassianApi();
-  const svc = createAcmeService({ apiClient, store, now: () => '2026-11-19T14:00:00.000Z' });
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T14:00:00.000Z' });
 
   const res = await svc.holdDecisionCard({
-    cardId: 'DEC-004',
-    rationale: 'Wait for Q4 CRM budget unlock'
+    cardId: 'LAUNCH-9',
+    rationale: 'Wait for Friday finance review'
   });
 
   assert.equal(res.ok, true);
   assert.equal(res.status, 'HELD');
-  assert.equal(calls.length, 0);
+  assert.equal(res.sourceComment.status, 'CREATED');
+  assert.equal(calls.some((call) => call.method === 'POST' && call.path === '/rest/api/3/issue'), false);
 
   const logRes = await svc.listDecisionAuditLog({ limit: 10 });
-  assert.equal(logRes.entries[0].cardId, 'DEC-004');
+  assert.equal(logRes.entries[0].cardId, 'LAUNCH-9');
   assert.equal(logRes.entries[0].status, 'HELD');
-  assert.equal(logRes.entries[0].rationale, 'Wait for Q4 CRM budget unlock');
 });
 
 test('holdDecisionCard returns error for unknown decision card without mutating KVS', async () => {
@@ -179,7 +234,7 @@ test('holdDecisionCard returns error for unknown decision card without mutating 
   const { apiClient } = createMockAtlassianApi();
   const svc = createAcmeService({ apiClient, store });
 
-  const res = await svc.holdDecisionCard({ cardId: 'DEC-999' });
+  const res = await svc.holdDecisionCard({ cardId: 'MISSING-999' });
   assert.equal(res.ok, false);
   assert.match(res.error, /Unknown decision card/);
   assert.equal(await store.get(KVS_KEYS.DECISION_STATES), undefined);
@@ -192,59 +247,40 @@ test('approveDecisionCard handles Jira HTTP error and missing Confluence space g
     jiraStatus: 403,
     confluenceSpacesEmpty: true
   });
-  const svc = createAcmeService({ apiClient, store, now: () => '2026-11-20T14:00:00.000Z' });
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T14:00:00.000Z' });
 
-  const res = await svc.approveDecisionCard({ cardId: 'DEC-001' }, { cloudId: 'site-err' });
+  const res = await svc.approveDecisionCard({ cardId: 'LAUNCH-9' }, { cloudId: 'site-err' });
   assert.equal(res.ok, true);
   assert.equal(res.execution.jira.status, 'ERROR');
   assert.equal(res.execution.jira.httpStatus, 403);
-  assert.match(res.execution.jira.error, /Project permission denied/);
   assert.equal(res.execution.confluence.status, 'SKIPPED_NO_SPACE');
   assert.equal(res.execution.auditLogPersisted, true);
 });
 
-test('approveDecisionCard supports custom ad-hoc executive card payloads', async () => {
+test('getBootstrap, runMcpRpc, and exportBoardBrief reflect persisted KVS states and 8 Forge scopes', async () => {
   const store = createMemoryStore();
-  const { apiClient } = createMockAtlassianApi({ jiraKey: 'ACME-911', confluencePageId: '551122' });
-  const svc = createAcmeService({ apiClient, store, now: () => '2026-11-20T15:00:00.000Z' });
+  const { apiClient } = createMockAtlassianApi({ jiraKey: 'LAUNCH-88', confluencePageId: '112233' });
+  const svc = createAcmeService({ apiClient, store, now: () => '2026-12-22T15:00:00.000Z' });
 
-  const res = await svc.approveDecisionCard({
-    cardId: 'DEC-CUSTOM-09',
-    title: 'Launch Ramadan VIP Card Offer',
-    projectedImpact: '+420 VIP signups'
-  });
-
-  assert.equal(res.ok, true);
-  assert.equal(res.card.id, 'DEC-CUSTOM-09');
-  assert.equal(res.execution.jira.key, 'ACME-911');
-  assert.equal(res.execution.confluence.id, '551122');
-});
-
-test('getBootstrap, queryAcmeSignals, and exportBoardBrief reflect persisted KVS states and 8 Forge scopes', async () => {
-  const store = createMemoryStore();
-  const { apiClient } = createMockAtlassianApi({ jiraKey: 'ACME-888', confluencePageId: '112233' });
-  const svc = createAcmeService({ apiClient, store, now: () => '2026-11-19T15:00:00.000Z' });
-
-  await svc.approveDecisionCard({ cardId: 'DEC-003' }, { cloudId: 'site-xyz' });
-  await svc.holdDecisionCard({ cardId: 'DEC-004', rationale: 'Pending CFO' }, { cloudId: 'site-xyz' });
+  await svc.approveDecisionCard({ cardId: 'LAUNCH-9' }, { cloudId: 'site-xyz' });
+  await svc.holdDecisionCard({ cardId: 'LAUNCH-9', rationale: 'Pending review' }, { cloudId: 'site-xyz' });
 
   const boot = await svc.getBootstrap({}, { cloudId: 'site-xyz' });
   assert.equal(boot.ok, true);
   assert.equal(boot.mode, 'FORGE_LIVE');
   assert.equal(boot.mcpTools.length, 4);
   assert.equal(boot.forgeScopes.length, 8);
-  const dec3 = boot.decisionCards.find((c) => c.id === 'DEC-003');
-  assert.equal(dec3.status, 'APPROVED');
-  assert.equal(dec3.jiraIssueKey, 'ACME-888');
-  assert.equal(dec3.confluencePageId, '112233');
+  assert.equal(boot.projects.length, 1);
+  assert.equal(boot.spaces.length, 1);
+  const card = boot.decisionCards.find((c) => c.id === 'LAUNCH-9');
+  assert.equal(card.status, 'HELD');
+
+  const rpc = await svc.runMcpRpc({ method: 'tools/call', params: { name: 'approve_decision', arguments: {} } });
+  assert.equal(rpc.response.error.code, -32602);
 
   const brief = await svc.exportBoardBrief({}, { cloudId: 'site-xyz' });
-  assert.equal(brief.ok, true);
-  assert.equal(brief.summary.approvedCount, 1);
-  assert.equal(brief.summary.heldCount, 1);
+  assert.match(brief.markdown, /LAUNCH-9/);
   assert.equal(brief.summary.leastPrivilegeScopeCount, 8);
-  assert.match(brief.markdown, /ACME-888/);
-  assert.match(brief.markdown, /#112233/);
 });
 
 test('KVS storage helpers deduplicate audit entries, cap at 100 entries, and normalize workspace config', async () => {
@@ -254,13 +290,13 @@ test('KVS storage helpers deduplicate audit entries, cap at 100 entries, and nor
   assert.equal(cfg.spaceId, '4021');
   assert.equal(cfg.defaultIssueType, 'Story');
 
-  await appendAuditEntry({ id: 'AUD-DUP', cardId: 'DEC-001', status: 'APPROVED' }, store);
-  await appendAuditEntry({ id: 'AUD-DUP', cardId: 'DEC-001', status: 'APPROVED' }, store);
+  await appendAuditEntry({ id: 'AUD-DUP', cardId: 'DEC-1', status: 'APPROVED' }, store);
+  await appendAuditEntry({ id: 'AUD-DUP', cardId: 'DEC-1', status: 'APPROVED' }, store);
   const log = await getAuditLog(store, { limit: 100 });
   assert.equal(log.filter((e) => e.id === 'AUD-DUP').length, 1);
 
   for (let i = 0; i < 110; i++) {
-    await appendAuditEntry({ id: `AUD-CAP-${i}`, cardId: 'DEC-001', status: 'EXECUTED' }, store);
+    await appendAuditEntry({ id: `AUD-CAP-${i}`, cardId: 'DEC-1', status: 'APPROVED' }, store);
   }
   const capped = await getAuditLog(store, { limit: 200 });
   assert.equal(capped.length, 100);

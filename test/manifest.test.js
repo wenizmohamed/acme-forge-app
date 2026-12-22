@@ -10,11 +10,14 @@ import { FORGE_SCOPES } from '../src/catalog.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 
-test('manifest.yml declares Rovo Agent, Actions, Jira/Confluence modules, KVS scope, and valid handlers', () => {
+test('manifest.yml declares Rovo Agent, rovo:mcp, app.rovo, Jira/Confluence modules, KVS scope, and valid handlers', () => {
   const manifest = fs.readFileSync(path.join(root, 'manifest.yml'), 'utf-8');
 
   assert.match(manifest, /rovo:agent:/);
+  assert.match(manifest, /rovo:mcp:/);
   assert.match(manifest, /key:\s*acme-decisions-agent/);
+  assert.match(manifest, /key:\s*decisions-mcp/);
+  assert.match(manifest, /rovo:\s*\r?\n\s+tag:\s*decision/);
   assert.match(manifest, /action:/);
   assert.match(manifest, /jira:globalPage:/);
   assert.match(manifest, /confluence:globalPage:/);
@@ -47,7 +50,7 @@ test('manifest.yml least-privilege scopes match FORGE_SCOPES catalog 1-to-1 with
   }
 });
 
-test('rovo:agent actions cross-reference valid action modules and function keys in manifest.yml', () => {
+test('rovo:agent actions cross-reference valid action modules in manifest.yml', () => {
   const manifest = fs.readFileSync(path.join(root, 'manifest.yml'), 'utf-8');
   const actionsBlock = manifest.match(/actions:\s*\r?\n((?:\s+-\s+[^\r\n]+\r?\n?)+)/);
   assert.ok(actionsBlock, 'Expected rovo:agent actions list');
@@ -73,23 +76,24 @@ test('root MIT LICENSE file exists for GitHub license detection', () => {
   assert.match(lic, /Permission is hereby granted, free of charge/);
 });
 
-test('static/main-ui assets stay synced with root GitHub Pages assets and contain Rank-1 panels', () => {
-  const staticHtml = fs.readFileSync(path.join(root, 'static', 'main-ui', 'index.html'), 'utf-8');
-  const rootHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf-8');
-  assert.equal(staticHtml, rootHtml, 'Root index.html must match static/main-ui/index.html (run npm run sync:ui)');
+test('static/main-ui assets are CSP-pure (zero inline script/style, uses __bridge) and synced with root GitHub Pages', () => {
+  for (const file of ['index.html', 'app.css', 'app.js', 'forge-bridge-adapter.js']) {
+    const staticContent = fs.readFileSync(path.join(root, 'static', 'main-ui', file), 'utf-8');
+    const rootContent = fs.readFileSync(path.join(root, file), 'utf-8');
+    assert.equal(staticContent, rootContent, `Root ${file} must match static/main-ui/${file} (run npm run sync:ui)`);
+  }
 
-  const staticAdapter = fs.readFileSync(path.join(root, 'static', 'main-ui', 'forge-bridge-adapter.js'), 'utf-8');
-  const rootAdapter = fs.readFileSync(path.join(root, 'forge-bridge-adapter.js'), 'utf-8');
-  assert.equal(staticAdapter, rootAdapter, 'Root forge-bridge-adapter.js must match static/main-ui/forge-bridge-adapter.js');
+  const html = fs.readFileSync(path.join(root, 'static', 'main-ui', 'index.html'), 'utf-8');
+  assert.doesNotMatch(html, /<style\b/i, 'Custom UI must not use inline <style> blocked by Forge CSP');
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, 'Custom UI must not use inline <script> blocked by Forge CSP');
+  assert.doesNotMatch(html, /\{\{/, 'Custom UI must not contain raw template tags');
+  assert.match(html, /href="\.\/app\.css"/);
+  assert.match(html, /src="\.\/forge-bridge-adapter\.js"/);
+  assert.match(html, /src="\.\/app\.js"/);
 
-  assert.match(staticHtml, /forge-bridge-adapter\.js/);
-  assert.match(staticHtml, /id="teamwork-scope-inspector"/);
-  assert.match(staticHtml, /id="export-brief-md"/);
-  assert.match(staticHtml, /id="export-brief-json"/);
-  assert.match(staticHtml, /id="acme-guide-toggle"/);
-  assert.match(staticHtml, /id="acme-guide-popover"/);
-  assert.doesNotMatch(staticHtml, /guideOpen:\s*!seen/, 'Onboarding guide popover must start closed by default so it never blocks #teamwork-scope-inspector');
-  assert.doesNotMatch(staticHtml, /gemini-2\.0-flash|gemini-2\.5-/, 'Legacy Gemini model references must not exist');
+  const adapter = fs.readFileSync(path.join(root, 'static', 'main-ui', 'forge-bridge-adapter.js'), 'utf-8');
+  assert.match(adapter, /global\.__bridge/, 'Adapter must detect host-injected window.__bridge');
+  assert.match(adapter, /callBridge\('invoke'/, 'Adapter must use @forge/bridge callBridge("invoke", ...) signature');
 });
 
 test('validate-manifest.mjs CLI exits cleanly with verified summary', () => {
@@ -98,5 +102,6 @@ test('validate-manifest.mjs CLI exits cleanly with verified summary', () => {
   });
   assert.match(out, /Manifest validation PASSED/);
   assert.match(out, /8 least-privilege scopes/);
+  assert.match(out, /CSP-safe UI/);
   assert.match(out, /MIT LICENSE present/);
 });

@@ -1,6 +1,6 @@
 /**
- * Static Atlassian Forge manifest, scope parity, Rovo action binding,
- * handler export, resource path, and open-source LICENSE validator.
+ * Static Atlassian Forge manifest, scope parity, Rovo agent + rovo:mcp validation,
+ * CSP-safe Custom UI validation, handler exports, and MIT LICENSE check.
  */
 
 import fs from 'node:fs';
@@ -18,6 +18,7 @@ const errors = [];
 
 const requiredModules = [
   'rovo:agent:',
+  'rovo:mcp:',
   'action:',
   'jira:globalPage:',
   'confluence:globalPage:',
@@ -32,7 +33,10 @@ for (const mod of requiredModules) {
   }
 }
 
-// Extract exact scopes from manifest.yml
+if (!/rovo:\s*\r?\n\s+tag:/.test(manifestText)) {
+  errors.push('Missing required app.rovo metadata block for rovo:mcp compliance');
+}
+
 const scopesBlockMatch = manifestText.match(/scopes:\s*\r?\n((?:\s+-\s+[^\r\n]+\r?\n?)+)/);
 const manifestScopes = scopesBlockMatch
   ? [...scopesBlockMatch[1].matchAll(/-\s+([^\s#]+)/g)].map((m) => m[1].trim())
@@ -58,7 +62,6 @@ if (!/id:\s*ari:cloud:ecosystem::app\/1ccdf603-166b-400f-b0d9-6f6dab65f91a/.test
   errors.push('Missing or modified Atlassian Forge App ID');
 }
 
-// Verify every handler referenced in manifest.yml exists in src/index.js
 const handlerMatches = [...manifestText.matchAll(/handler:\s*index\.([A-Za-z0-9_]+)/g)].map((m) => m[1]);
 if (handlerMatches.length === 0) {
   errors.push('No function handlers declared in manifest.yml');
@@ -72,7 +75,6 @@ for (const fnName of handlerMatches) {
   }
 }
 
-// Verify every Rovo Agent action key is declared in the action: block
 const agentActionsBlock = manifestText.match(/actions:\s*\r?\n((?:\s+-\s+[^\r\n]+\r?\n?)+)/);
 const agentActions = agentActionsBlock
   ? [...agentActionsBlock[1].matchAll(/-\s+([a-z0-9-]+)/g)].map((m) => m[1])
@@ -87,16 +89,23 @@ for (const actKey of agentActions) {
   }
 }
 
-// Verify resource path exists
 const resourcePathMatch = manifestText.match(/path:\s*(.+)/);
 if (resourcePathMatch) {
   const resDir = path.join(root, resourcePathMatch[1].trim());
-  if (!fs.existsSync(path.join(resDir, 'index.html'))) {
+  const htmlPath = path.join(resDir, 'index.html');
+  if (!fs.existsSync(htmlPath)) {
     errors.push(`Resource directory missing index.html: ${resourcePathMatch[1].trim()}`);
+  } else {
+    const html = fs.readFileSync(htmlPath, 'utf-8');
+    if (/<style\b/i.test(html)) {
+      errors.push('Custom UI index.html must not contain inline <style> tags (blocked by Forge CSP)');
+    }
+    if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html)) {
+      errors.push('Custom UI index.html must not contain inline <script> tags (blocked by Forge CSP)');
+    }
   }
 }
 
-// Verify MIT LICENSE file exists at repo root
 const licensePath = path.join(root, 'LICENSE');
 if (!fs.existsSync(licensePath)) {
   errors.push('Missing root LICENSE file');
@@ -114,5 +123,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `Manifest validation PASSED: ${requiredModules.length} module families, ${manifestScopes.length} least-privilege scopes, ${agentActions.length} Rovo actions, ${handlerMatches.length} verified handlers, MIT LICENSE present.`
+  `Manifest validation PASSED: ${requiredModules.length} module families, ${manifestScopes.length} least-privilege scopes, ${agentActions.length} Rovo actions, ${handlerMatches.length} verified handlers, CSP-safe UI, MIT LICENSE present.`
 );

@@ -1,17 +1,21 @@
 modules:
   rovo:agent:
     - key: acme-decisions-agent
-      name: ACME Executive Decisions Agent
-      description: Helps teams review ACME market signals, approve or hold decision cards, create Jira issues, and publish Confluence governance records.
+      name: Decisions Agent
+      description: Reads live Jira issues and Confluence briefs, scores blocked or overdue decisions, and logs approvals to Jira, Confluence, and Forge KVS.
       prompt: |
-        You help teams review ACME marketing and executive decision cards in Jira and Confluence.
-        Use query-acme-signals to check current metrics and decision cards.
-        Use approve-decision-card to log an approved card to Jira, Confluence, and Forge KVS, or hold-decision-card to defer it.
-        Use list-decision-audit-log to summarize past decisions and always report the Jira issue key and Confluence page link.
+        You are the Decisions Agent for business and launch operations teams working in Jira and Confluence.
+        Always call query-acme-signals first to inspect real live Jira issues, linked Confluence pages, and risk scores on this site.
+        Report ONLY issue keys, page titles, statuses, priorities, due dates, and URLs returned by the action. Never invent metrics, brands, or issue keys.
+        When the user asks what needs a decision, prioritize blocked and overdue items and highlight any missing Confluence decision records.
+        Call approve-decision-card when the user confirms approving a specific cardId; report the created Jira issue key, clickable Jira link, Confluence Decision Record link, and KVS audit receipt.
+        Call hold-decision-card when the user asks to defer a card; confirm that the hold rationale was commented on the source Jira issue and logged in Forge KVS.
+        Call list-decision-audit-log to show the persisted governance trail with Jira and Confluence links.
+        If the workspace is empty, say so clearly and tell the user they can click "Seed Live Sample Project" inside Decisions Layer & Command Center to create real sample Jira issues and Confluence briefs.
       conversationStarters:
-        - What are today's top ACME executive decision cards?
-        - Approve DEC-001 to shift 40K USD to search and log to Jira.
-        - Show the recent ACME Decision Audit Log and projected lift.
+        - Which live Jira issues need a decision right now?
+        - Show blocked or overdue issues and their linked Confluence briefs.
+        - Show the decision audit log with Jira and Confluence links.
       actions:
         - approve-decision-card
         - hold-decision-card
@@ -22,9 +26,8 @@ modules:
     - key: approve-decision-card
       name: Approve Decision Card
       description: >
-        Approve an ACME strategic decision card: creates a live Jira issue via REST API v3,
-        creates or appends a Confluence Decision Governance page via REST API v2, persists
-        an audit entry in Forge KVS, and returns Teamwork Graph context links.
+        Approve a live decision card: creates a Jira REST v3 ADF issue, comments on the source ticket,
+        publishes a Confluence v2 Decision Record, and logs to Forge KVS.
       function: rovoApproveDecision
       actionVerb: CREATE
       inputs:
@@ -32,28 +35,28 @@ modules:
           title: Decision Card ID
           type: string
           required: true
-          description: Decision card identifier (e.g. DEC-001, DEC-002, DEC-003, DEC-004).
+          description: Decision card id, usually the live Jira issue key (e.g. DEC-1) or PAGE-<id> returned by query-acme-signals.
         projectKey:
           title: Jira Project Key
           type: string
           required: false
-          description: Target Jira project key (defaults to configured workspace project or ACME).
+          description: Optional Jira project key. Leave blank to use the configured or first writable project on the site.
         spaceId:
           title: Confluence Space ID
           type: string
           required: false
-          description: Target Confluence space ID for publishing the Decision Governance page.
+          description: Optional target Confluence space ID for publishing the Decision Record page.
         rationale:
-          title: Executive Rationale
+          title: Decision Rationale
           type: string
           required: false
-          description: Optional executive approval note recorded in Jira, Confluence, and Forge KVS.
+          description: Decision approval rationale recorded in Jira, Confluence, and Forge KVS.
 
     - key: hold-decision-card
       name: Hold Decision Card
       description: >
-        Defer an ACME strategic decision card to weekly executive review and persist the
-        rationale in the Forge KVS Decision Audit Log.
+        Hold a live decision card, post the hold rationale as a comment on the source Jira issue,
+        and record the HELD status in Forge KVS without creating new execution tickets.
       function: rovoHoldDecision
       actionVerb: UPDATE
       inputs:
@@ -61,18 +64,18 @@ modules:
           title: Decision Card ID
           type: string
           required: true
-          description: Decision card identifier (e.g. DEC-001).
+          description: Decision card id, usually the source Jira issue key.
         rationale:
           title: Hold Rationale
           type: string
           required: false
-          description: Reason for holding this decision for weekly executive review.
+          description: Reason for deferring this decision to the next review.
 
     - key: query-acme-signals
-      name: Query ACME Signals
+      name: Query Decision Signals
       description: >
-        Retrieve live ACME strategic signals (Share of Voice, search velocity, ROAS,
-        cardholders, regional pulse) plus current pending and executed decision cards.
+        Read live Jira issues and Confluence pages on this site, correlate issues with matching
+        Confluence briefs, compute explainable decision risk scores, and return prioritized decision cards.
       function: rovoQuerySignals
       actionVerb: GET
       inputs:
@@ -80,13 +83,12 @@ modules:
           title: Signal Category
           type: string
           required: false
-          description: Optional filter (all, budget, creative, regional, fix).
+          description: Optional filter (all, blocked, overdue, priority, strategy).
 
     - key: list-decision-audit-log
       name: List Decision Audit Log
       description: >
-        Return the persisted ACME Decision Audit Log stored in Forge KVS, including Jira
-        issue keys, Confluence page IDs, and Teamwork Graph links.
+        Return stored Forge KVS decision audit entries with clickable Jira and Confluence URLs.
       function: rovoListAuditLog
       actionVerb: GET
       inputs:
@@ -94,18 +96,18 @@ modules:
           title: Max Entries
           type: number
           required: false
-          description: Maximum number of audit entries to return (default 20).
+          description: Maximum number of audit entries to return (default 20, max 100).
 
   jira:globalPage:
     - key: acme-command-center-page
-      title: ACME Decisions Layer & Command Center
+      title: Decisions Layer & Command Center
       resource: main-ui
       resolver:
         function: resolver
 
   confluence:globalPage:
     - key: acme-confluence-decisions-page
-      title: ACME Executive Decisions Layer
+      title: Decisions Layer
       route: acme-decisions
       resource: main-ui
       resolver:
@@ -113,19 +115,24 @@ modules:
 
   macro:
     - key: acme-executive-scorecard
-      title: ACME Executive Scorecard & Decisions
-      description: Embed the live ACME Decisions Layer, Rovo governance controls, and KVS audit log on a Confluence page.
+      title: Decisions Layer
+      description: Embed the live Jira and Confluence decision queue and governance audit ledger on any Confluence page.
       resource: main-ui
       resolver:
         function: resolver
 
+  rovo:mcp:
+    - key: decisions-mcp
+      name: Decisions MCP
+      tools:
+        - query-acme-signals
+        - approve-decision-card
+        - hold-decision-card
+        - list-decision-audit-log
+
   webtrigger:
-    - key: acme-mcp-endpoint
+    - key: decisions-rest-webhook
       function: mcpHandler
-    - key: acme-rovo-decision-trigger
-      function: rovoApproveDecision
-    - key: acme-signals-mcp-trigger
-      function: rovoQuerySignals
 
   function:
     - key: resolver
@@ -155,8 +162,23 @@ permissions:
     - read:space:confluence
     - read:confluence-content.all
     - write:confluence-content
+  external:
+    fetch:
+      backend:
+        - address: https://api.x.ai
+        - address: https://openrouter.ai
+        - address: https://dashscope-intl.aliyuncs.com
+        - address: https://generativelanguage.googleapis.com
 
 app:
   runtime:
     name: nodejs22.x
+  rovo:
+    tag: decision
+    description: Turn live Jira issues and Confluence briefs into auditable decisions.
+    keywords:
+      - decisions
+      - governance
+      - approvals
+      - audit
   id: ari:cloud:ecosystem::app/1ccdf603-166b-400f-b0d9-6f6dab65f91a
